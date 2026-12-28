@@ -1,0 +1,160 @@
+<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0f1c24;--card:#182a35;--tx:#e6eef2;--dim:#8fa6b2;--buy:#4cc9f0;--sell:#ffb454;--ok:#6ee7a0}
+body{margin:0;padding:12px;background:var(--bg);color:var(--tx);font:15px sans-serif}
+button,input{font:inherit;color:var(--tx);background:var(--card);border:1px solid #35505f;border-radius:6px;padding:8px}
+#go{width:100%;background:var(--buy);color:var(--bg);font-weight:700}
+label{display:flex;justify-content:space-between;align-items:center;margin:6px 0}input[type=number]{width:110px}
+.r{border-bottom:1px solid #35505f;padding:10px 0}.h{display:flex;justify-content:space-between;font-size:18px}
+.t{display:block;padding:10px 8px;margin:4px 0;border:1px solid #35505f;border-radius:6px;background:var(--card);text-decoration:none}.b{color:var(--buy)}.s{color:var(--sell)}.g{color:var(--ok)}small{color:var(--dim)}
+</style>
+<button id="go">Сканувати</button>
+<details><summary>Налаштування</summary><div id="set"></div></details>
+<p id="st"><small>Натисніть «Сканувати».</small></p><div id="list"></div>
+<script>
+const P=(s,b,a,v)=>({s,b:+b,a:+a,v:v==null?null:+v});
+const nd=s=>s.replace('-','').replace('_','');
+// [тікери, парсер, стакан, parser стакана, комісія %]
+const EX={
+Binance:['https://api.binance.com/api/v3/ticker/bookTicker',j=>j.map(t=>P(t.symbol,t.bidPrice,t.askPrice)),c=>`https://api.binance.com/api/v3/depth?symbol=${c}USDT&limit=50`,j=>j,0.1],
+Bybit:['https://api.bybit.com/v5/market/tickers?category=spot',j=>j.result.list.map(t=>P(t.symbol,t.bid1Price,t.ask1Price,t.turnover24h)),c=>`https://api.bybit.com/v5/market/orderbook?category=spot&symbol=${c}USDT&limit=50`,j=>({bids:j.result.b,asks:j.result.a}),0.1],
+OKX:['https://www.okx.com/api/v5/market/tickers?instType=SPOT',j=>j.data.map(t=>P(nd(t.instId),t.bidPx,t.askPx,t.volCcy24h)),c=>`https://www.okx.com/api/v5/market/books?instId=${c}-USDT&sz=50`,j=>j.data[0],0.1],
+KuCoin:['https://api.kucoin.com/api/v1/market/allTickers',j=>j.data.ticker.map(t=>P(nd(t.symbol),t.buy,t.sell,t.volValue)),c=>`https://api.kucoin.com/api/v1/market/orderbook/level2_100?symbol=${c}-USDT`,j=>j.data,0.1],
+Gate:['https://api.gateio.ws/api/v4/spot/tickers',j=>j.map(t=>P(nd(t.currency_pair),t.highest_bid,t.lowest_ask,t.quote_volume)),c=>`https://api.gateio.ws/api/v4/spot/order_book?currency_pair=${c}_USDT&limit=50`,j=>j,0.1],
+MEXC:['https://api.mexc.com/api/v3/ticker/bookTicker',j=>j.map(t=>P(t.symbol,t.bidPrice,t.askPrice)),c=>`https://api.mexc.com/api/v3/depth?symbol=${c}USDT&limit=50`,j=>j,0.05],
+Bitget:['https://api.bitget.com/api/v2/spot/market/tickers',j=>j.data.map(t=>P(t.symbol,t.bidPr,t.askPr,t.usdtVolume)),c=>`https://api.bitget.com/api/v2/spot/market/orderbook?symbol=${c}USDT&limit=50`,j=>j.data,0.1],
+HTX:['https://api.huobi.pro/market/tickers',j=>j.data.map(t=>P(t.symbol.toUpperCase(),t.bid,t.ask,t.vol)),c=>`https://api.huobi.pro/market/depth?symbol=${c.toLowerCase()}usdt&type=step0`,j=>j.tick,0.2],
+WhiteBIT:['https://whitebit.com/api/v1/public/tickers',j=>Object.entries(j.result).map(([k,x])=>P(nd(k),x.ticker.bid,x.ticker.ask,x.ticker.deal)),c=>`https://whitebit.com/api/v4/public/orderbook/${c}_USDT?limit=100&level=2`,j=>j,0.1],
+CoinEx:['https://api.coinex.com/v1/market/ticker/all',j=>Object.entries(j.data.ticker).map(([k,t])=>P(k,t.buy,t.sell,t.vol*t.last)),c=>`https://api.coinex.com/v2/spot/depth?market=${c}USDT&limit=50&interval=0`,j=>j.data.depth,0.2],
+BitMart:['https://api-cloud.bitmart.com/spot/quotation/v3/tickers',j=>j.data.map(t=>P(nd(t[0]),t[8],t[10],t[3])),c=>`https://api-cloud.bitmart.com/spot/quotation/v3/books?symbol=${c}_USDT&limit=50`,j=>j.data,0.25],
+BingX:[()=>'https://open-api.bingx.com/openApi/spot/v1/ticker/24hr?timestamp='+Date.now(),j=>j.data.map(t=>P(nd(t.symbol),t.bidPrice,t.askPrice,t.quoteVolume)),c=>`https://open-api.bingx.com/openApi/spot/v1/market/depth?symbol=${c}-USDT&limit=50`,j=>({asks:j.data.asks.sort((a,b)=>a[0]-b[0]),bids:j.data.bids.sort((a,b)=>b[0]-a[0])}),0.1]};
+
+// Сторінки спотових торгів (c = монета, пара до USDT)
+const PAGE={
+Binance:c=>`https://www.binance.com/en/trade/${c}_USDT?type=spot`,
+Bybit:c=>`https://www.bybit.com/trade/spot/${c}/USDT`,
+OKX:c=>`https://www.okx.com/trade-spot/${c.toLowerCase()}-usdt`,
+KuCoin:c=>`https://www.kucoin.com/trade/${c}-USDT`,
+Gate:c=>`https://www.gate.com/trade/${c}_USDT`,
+MEXC:c=>`https://www.mexc.com/exchange/${c}_USDT`,
+Bitget:c=>`https://www.bitget.com/spot/${c}USDT`,
+HTX:c=>`https://www.htx.com/trade/${c.toLowerCase()}_usdt`,
+WhiteBIT:c=>`https://whitebit.com/trade/${c}-USDT`,
+CoinEx:c=>`https://www.coinex.com/en/exchange/${c}-USDT`,
+BitMart:c=>`https://www.bitmart.com/trade/en-US?symbol=${c}_USDT`,
+BingX:c=>`https://bingx.com/en/spot/${c}USDT`};
+const link=(n,c,cls,text)=>`<a class="t ${cls}" href="${PAGE[n](encodeURIComponent(c))}">${text} ↗</a>`;
+
+const cfg={sum:500,net:1,min:0.5,max:10,vol:100000,sec:0,fee:{},on:{},keys:{}};
+for(const n in EX){cfg.fee[n]=EX[n][4];cfg.on[n]=true}
+try{const o=JSON.parse(localStorage.cfg);Object.assign(cfg,o,{fee:{...cfg.fee,...o.fee},on:{...cfg.on,...o.on}})}catch(e){}
+const save=()=>{try{localStorage.cfg=JSON.stringify(cfg)}catch(e){}};
+const $=i=>document.getElementById(i);
+for(const [k,t] of [['sum','Сума угоди, USDT'],['net','Комісія переказу, USDT'],['min','Мін. прибуток, %'],['max','Відсіяти спред понад, %'],['vol','Мін. обсяг за 24 год, USDT'],['sec','Автоскан, с (0 = вимк.)']])field(t,cfg[k],v=>cfg[k]=v);
+for(const n in EX){const l=field(n+', комісія %',cfg.fee[n],v=>cfg.fee[n]=v),c=document.createElement('input');c.type='checkbox';c.checked=cfg.on[n];c.onchange=()=>{cfg.on[n]=c.checked;save()};l.prepend(c)}
+function field(t,v,set){const l=document.createElement('label'),i=document.createElement('input');i.type='number';i.step='any';i.value=v;i.onchange=()=>{set(Math.max(0,+i.value||0));save()};l.append(t,i);$('set').append(l);return l}
+
+for(const n of ['Binance','Bybit','OKX','MEXC'])for(const [f,t] of [['k','API key'],['s','secret'],...(n==='OKX'?[['p','passphrase']]:[])]){
+  const l=document.createElement('label'),i=document.createElement('input');i.type='password';i.value=(cfg.keys[n]||{})[f]||'';
+  i.onchange=()=>{(cfg.keys[n]=cfg.keys[n]||{})[f]=i.value.trim();save()};l.append(n+' '+t,i);$('set').append(l)}
+
+let seq=0;const wait={};
+function get(url,head={}){return new Promise((ok,no)=>{const id=++seq;wait[id]=[ok,no];Android.get(id,url,JSON.stringify(head))})}
+function onHttp(id,ok,body){const [y,n]=wait[id];delete wait[id];try{ok?y(JSON.parse(body)):n(Error(body))}catch(e){n(e)}}
+
+// Мережі: [назва, ввід, вивід, комісія в монеті, контракт]
+const yes=v=>v===true||v===1||v==='1'||v==='true'||v==='allowed';
+const N=(n,d,w,f,c)=>({n:norm(n),d:yes(d),w:yes(w),f:f==null||f===''?null:+f,c:String(c||'').toLowerCase()});
+const ALIAS={ERC20:'ETH',ETHEREUM:'ETH',TRC20:'TRX',TRON:'TRX',BEP20:'BSC',BEP20BSC:'BSC',BNBSMARTCHAIN:'BSC',ARBITRUM:'ARB',ARBITRUMONE:'ARB',ARBI:'ARB',ARBONE:'ARB',ARBEVM:'ARB',OPTIMISM:'OP',OPETH:'OP',POLYGON:'MATIC',POL:'MATIC',CAVAX:'AVAXC',AVAXCCHAIN:'AVAXC',AVALANCHECCHAIN:'AVAXC',BASEEVM:'BASE',SOLANA:'SOL',BITCOIN:'BTC',TONCOIN:'TON'};
+function norm(s){s=String(s).toUpperCase().replace(/[^A-Z0-9]/g,'');return ALIAS[s]||s}
+const key=n=>cfg.keys[n]||{};
+const once={};
+const memo=(k,f)=>once[k]||(once[k]=f());
+function signed(n,base,head){const q='timestamp='+Date.now()+'&recvWindow=10000';return get(`${base}?${q}&signature=${Android.hmac(key(n).s,q,false)}`,{[head]:key(n).k})}
+const NET={
+KuCoin:async c=>(await get('https://api.kucoin.com/api/v3/currencies/'+c)).data.chains.map(x=>N(x.chainName,x.isDepositEnabled,x.isWithdrawEnabled,x.withdrawalMinFee,x.contractAddress)),
+Gate:async c=>(await get('https://api.gateio.ws/api/v4/wallet/currency_chains?currency='+c)).map(x=>N(x.chain,!x.is_disabled&&!x.is_deposit_disabled,!x.is_disabled&&!x.is_withdraw_disabled,null,x.contract_address)),
+Bitget:async c=>(await get('https://api.bitget.com/api/v2/spot/public/coins?coin='+c)).data[0].chains.map(x=>N(x.chain,x.rechargeable,x.withdrawable,x.withdrawFee,x.contractAddress)),
+HTX:async c=>(await get('https://api.huobi.pro/v2/reference/currencies?currency='+c.toLowerCase())).data[0].chains.map(x=>N(x.displayName,x.depositStatus,x.withdrawStatus,x.transactFeeWithdraw,x.contractAddress)),
+Binance:async c=>(await memo('bin',()=>signed('Binance','https://api.binance.com/sapi/v1/capital/config/getall','X-MBX-APIKEY'))).find(x=>x.coin===c).networkList.map(x=>N(x.network,x.depositEnable,x.withdrawEnable,x.withdrawFee,x.contractAddress)),
+MEXC:async c=>(await memo('mexc',()=>signed('MEXC','https://api.mexc.com/api/v3/capital/config/getall','X-MEXC-APIKEY'))).find(x=>x.coin===c).networkList.map(x=>N(x.netWork||x.network,x.depositEnable,x.withdrawEnable,x.withdrawFee,x.contract)),
+Bybit:async c=>{const k=key('Bybit'),q='coin='+c,t=String(Date.now());const j=await get('https://api.bybit.com/v5/asset/coin/query-info?'+q,{'X-BAPI-API-KEY':k.k,'X-BAPI-TIMESTAMP':t,'X-BAPI-RECV-WINDOW':'10000','X-BAPI-SIGN':Android.hmac(k.s,t+k.k+'10000'+q,false)});return j.result.rows[0].chains.map(x=>N(x.chain,x.chainDeposit,x.chainWithdraw,x.withdrawFee,x.contractAddress))},
+OKX:async c=>{const k=key('OKX'),path='/api/v5/asset/currencies?ccy='+c,t=new Date().toISOString();const j=await get('https://www.okx.com'+path,{'OK-ACCESS-KEY':k.k,'OK-ACCESS-PASSPHRASE':k.p,'OK-ACCESS-TIMESTAMP':t,'OK-ACCESS-SIGN':Android.hmac(k.s,t+'GET'+path,true)});if(j.code!=='0')throw Error(j.msg);return j.data.map(x=>N(x.chain.slice(x.chain.indexOf('-')+1),x.canDep,x.canWd,x.fee||x.minFee,x.ctAddr))}};
+Object.assign(NET,{
+WhiteBIT:async c=>{const a=(await memo('wb',()=>get('https://whitebit.com/api/v4/public/assets')))[c],d=a.networks?.deposits||[],w=a.networks?.withdraws||[];return [...new Set([...d,...w])].map(n=>N(n,a.can_deposit&&d.includes(n),a.can_withdraw&&w.includes(n)))},
+CoinEx:async c=>(await get('https://api.coinex.com/v2/assets/deposit-withdraw-config?ccy='+c)).data.chains.map(x=>N(x.chain,x.deposit_enabled,x.withdraw_enabled,x.withdrawal_fee)),
+BitMart:async c=>(await memo('bm',()=>get('https://api-cloud.bitmart.com/account/v1/currencies'))).data.currencies.filter(x=>x.currency===c||x.currency.startsWith(c+'-')).map(x=>N(x.network,x.deposit_enabled,x.withdraw_enabled,x.withdraw_fee,x.contract_address))});
+const PUBLIC=['KuCoin','Gate','Bitget','HTX','WhiteBIT','CoinEx','BitMart'];
+function nets(n,c){return memo(n+c,async()=>{if(!PUBLIC.includes(n)&&!key(n).k)return null;try{const l=await NET[n](c);return l.length?l:null}catch(e){return null}})}
+// Найдешевша мережа: вивід відкритий на біржі купівлі, ввід на біржі продажу
+async function route(o){
+  const [A,B]=await Promise.all([nets(o.buy,o.c),nets(o.sell,o.c)]);
+  if(!A||!B){o.st='unknown';o.why='не вдалося перевірити: '+[!A&&o.buy,!B&&o.sell].filter(Boolean).join(', ');return}
+  let best,diff=false;
+  for(const x of A)for(const y of B){
+    if(x.n!==y.n||!x.w||!y.d)continue;
+    if(x.c&&y.c&&!x.c.endsWith(y.c)&&!y.c.endsWith(x.c)){diff=true;continue}
+    const usd=x.f==null?cfg.net:x.f*o.a;
+    if(!best||usd<best.fee)best={net:x.n,fee:usd,known:x.f!=null};
+  }
+  if(!best){o.st='closed';o.why=diff?'контракти не збігаються':'немає відкритої мережі';return}
+  o.st='open';o.fee=best.fee;o.p+=(cfg.net-best.fee)/cfg.sum*100;
+  o.why=`мережа ${best.net}, переказ ≈ ${best.fee.toFixed(2)} USDT${best.known?'':' (з налаштувань)'}`;
+}
+// Найкраща пара бірж для кожної монети з урахуванням торгових комісій
+function find(data){
+  const m={};
+  for(const n in data)for(const t of data[n]){
+    if(!t.s.endsWith('USDT')||!(t.b>0&&t.a>0)||(t.v!=null&&t.v<cfg.vol))continue;
+    const c=t.s.slice(0,-4);if(/\d[LS]$/.test(c))continue;
+    (m[c]=m[c]||[]).push({n,...t});
+  }
+  const res=[];
+  for(const c in m)for(const x of m[c])for(const y of m[c]){
+    if(x.n===y.n||(y.b/x.a-1)*100>cfg.max)continue;
+    const p=(y.b*(1-cfg.fee[y.n]/100)/(x.a*(1+cfg.fee[x.n]/100))-1)*100-cfg.net/cfg.sum*100;
+    if(p>=cfg.min)res.push({c,buy:x.n,sell:y.n,a:x.a,b:y.b,p,fee:cfg.net});
+  }
+  return res.sort((x,y)=>y.p-x.p).slice(0,80);
+}
+// Реальний прибуток на вашу суму за стаканом
+function walk(o,asks,bids){
+  let left=cfg.sum/(1+cfg.fee[o.buy]/100),q=0;
+  for(const [p,s] of asks){const u=Math.min(left,p*s);q+=u/p;left-=u;if(left<=1e-9)break}
+  if(left>1e-6)return null;
+  let rest=q,got=0;
+  for(const [p,s] of bids){const k=Math.min(rest,+s);got+=k*p;rest-=k;if(rest<=1e-12)break}
+  if(rest>q*1e-6)return null;
+  return got*(1-cfg.fee[o.sell]/100)-cfg.sum-o.fee;
+}
+async function check(o){
+  try{const [A,B]=await Promise.all([o.buy,o.sell].map(async n=>EX[n][3](await get(EX[n][2](o.c)))));o.real=walk(o,A.asks,B.bids)}
+  catch(e){o.err=true}
+}
+function show(res){
+  $('list').innerHTML=res.map(o=>{
+    const r=o.err?'стакан недоступний':o.real===undefined?'не перевірено':o.real===null?'замало ліквідності':`<b class="${o.real>0?'g':'s'}">${o.real.toFixed(2)} USDT на вашу суму</b>`;
+    const w=o.why?`<div class="${o.st==='open'?'g':'s'}">${o.st==='open'?'Відкрито: ':'Увага, '}${o.why.replace(/[<>&"]/g,'')}</div>`:'';
+    return `<div class="r"><div class="h"><b>${o.c.replace(/[<>&"]/g,'')}</b><b class="g">${o.p.toFixed(2)}%</b></div>${link(o.buy,o.c,'b',`Купити: ${o.buy} по ${o.a}`)}${link(o.sell,o.c,'s',`Продати: ${o.sell} по ${o.b}`)}${w}<small>${r}</small></div>`}).join('');
+}
+let busy=false,timer;
+async function scan(){
+  if(busy)return;busy=true;clearTimeout(timer);$('go').textContent='Сканую…';
+  const data={},bad=[];
+  await Promise.all(Object.keys(EX).filter(n=>cfg.on[n]).map(async n=>{try{data[n]=EX[n][1](await get(typeof EX[n][0]==='function'?EX[n][0]():EX[n][0]))}catch(e){bad.push(n)}}));
+  for(const k in once)delete once[k];
+  const all=find(data);$('st').textContent='Перевіряю мережі…';
+  await Promise.all(all.map(route));
+  // по одній зв’язці на монету: спершу з відкритою мережею
+  all.sort((x,y)=>(y.st==='open')-(x.st==='open')||y.p-x.p);
+  const seen={},res=all.filter(o=>o.st!=='closed'&&o.p>=cfg.min&&!seen[o.c]&&(seen[o.c]=1)).slice(0,50);
+  const closed=all.filter(o=>o.st==='closed').length;show(res);
+  await Promise.all(res.slice(0,10).map(check));
+  res.sort((x,y)=>(y.st==='open')-(x.st==='open')||(y.real??-1e9)-(x.real??-1e9));show(res);
+  if(res.some(o=>o.st==='open'&&o.real>0))Android.vibrate();
+  $('st').textContent=`${new Date().toLocaleTimeString('uk')}: бірж ${Object.keys(data).length}, зв’язок ${res.length}${bad.length?'. Не відповіли: '+bad.join(', '):''}. Приховано закритих: ${closed}.`;
+  busy=false;$('go').textContent='Сканувати';
+  if(cfg.sec>0)timer=setTimeout(scan,Math.max(10,cfg.sec)*1000);
+}
+$('go').onclick=scan;
+</script>
